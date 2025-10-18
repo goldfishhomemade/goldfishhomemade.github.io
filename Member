@@ -1,0 +1,220 @@
+<!--
+Goldfish Club - Simple Web Loyalty (Single-file HTML)
+
+Overview:
+- This is a free, no-server web page that shows customers' loyalty points.
+- Data is stored in a Google Sheet which you "Publish to web" as CSV (public read).
+- The page fetches that CSV and lets customers search by phone number or member ID to see their points.
+
+How to set up (step-by-step):
+1) Create a Google Sheet with these headers in the first row (sheet name: Members):
+   id,name,phone,email,points,last_purchase
+   Example row: M001,Somchai,0812345678,somchai@mail.com,5,2025-10-12
+
+2) Publish the sheet to the web as CSV:
+   - In Google Sheets: File -> Share -> Publish to web -> choose the sheet (Members) -> Format: Comma-separated values (CSV) -> Publish.
+   - Copy the generated URL. It will look like: https://docs.google.com/spreadsheets/d/<<SHEET_ID>>/pub?output=csv
+
+3) Edit the HTML below and replace the placeholder CSV_URL with your published CSV URL.
+   (Search for CSV_URL in the code and paste your URL between the quotes.)
+
+4) Save this file as index.html on your computer.
+   - To test locally: open index.html in a browser (Chrome/Edge/Firefox). Note: If browser blocks local fetch due to CORS when opening file://, you can:
+     a) Host on GitHub Pages (free) or
+     b) Use a simple local web server (Python: `python3 -m http.server 8000` then open http://localhost:8000)
+
+5) (Optional) Host on GitHub Pages for a permanent public page:
+   - Create a GitHub repo, add index.html, enable GitHub Pages from repository settings -> Pages -> Source: main branch / root -> Save.
+   - Your page will be available at https://<your-username>.github.io/<repo-name>/
+
+Security note:
+- Publishing the sheet as CSV makes the sheet publicly readable by anyone with the URL. Do not store sensitive data.
+
+Customizations you can ask me for:
+- Add QR code per customer
+- Allow customers to submit purchase receipts to add points (would need Google Forms or Google Apps Script)
+- Add styling/branding to match Goldfish.Homemade
+
+-----
+Below is the full HTML/JS code. Replace the CSV_URL placeholder with your published CSV URL.
+-->
+
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Goldfish Club — ตรวจสอบแต้ม</title>
+  <style>
+    /* Simple clean styles */
+    :root{font-family:Inter, Roboto, Arial, sans-serif}
+    body{margin:0;background:#f6f9fc;color:#0b2545;display:flex;align-items:center;justify-content:center;min-height:100vh}
+    .card{width:100%;max-width:720px;background:#fff;padding:28px;border-radius:14px;box-shadow:0 8px 30px rgba(11,37,69,0.08)}
+    h1{margin:0 0 6px;font-size:22px}
+    p.lead{margin:0 0 18px;color:#40607f}
+    .row{display:flex;gap:12px}
+    input{flex:1;padding:10px 12px;border:1px solid #d6e2ef;border-radius:8px;font-size:15px}
+    button{padding:10px 14px;border-radius:8px;border:0;background:#0b6bff;color:white;font-weight:600;cursor:pointer}
+    .result{margin-top:18px;padding:14px;border-radius:10px;background:#f1f7ff;border:1px solid #e1efff}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    td,th{padding:8px;text-align:left}
+    .meta{color:#6b889f;font-size:13px}
+    .small{font-size:13px;color:#2d4b63}
+    .notice{margin-top:12px;color:#6b889f}
+    footer{margin-top:20px;font-size:13px;color:#7a98b1}
+    .brand{display:inline-block;padding:6px 10px;background:#e8f2ff;border-radius:999px;font-weight:700;color:#0a4fdf}
+  </style>
+</head>
+<body>
+<div class="card">
+  <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+    <div class="brand">Goldfish</div>
+    <div>
+      <h1>Goldfish Club</h1>
+      <p class="lead">ตรวจสอบแต้มสมาชิก — พิมพ์หมายเลขสมาชิกหรือเบอร์โทรเพื่อเช็กแต้ม</p>
+    </div>
+  </div>
+
+  <div class="row">
+    <input id="inputSearch" placeholder="กรอกหมายเลขสมาชิกหรือเบอร์โทร เช่น M001 หรือ 0812345678" />
+    <button id="btnSearch">ค้นหา</button>
+  </div>
+
+  <div id="resultsArea"></div>
+
+  <div class="notice">ข้อมูลของสมาชิกถูกดึงจาก Google Sheet ที่เผยแพร่เป็น CSV. หากต้องการอัปเดตแต้ม ให้แก้ใน Google Sheet แล้วกดปุ่ม "รีเฟรชข้อมูล" บนเว็บนี้</div>
+
+  <div style="margin-top:12px;display:flex;gap:10px">
+    <button id="btnRefresh" style="background:#00a86b">รีเฟรชข้อมูล</button>
+    <button id="btnShowAll" style="background:#6b6b6b">แสดงสมาชิกทั้งหมด</button>
+  </div>
+
+  <footer>ถ้าต้องการให้ลูกค้าสมัครด้วยตัวเอง จะเพิ่มฟอร์มได้ — ข้อแนะนำจากฉัน: อย่าเก็บข้อมูลลับในชีตนี้</footer>
+</div>
+
+<script>
+// ============================
+// CONFIG: replace CSV_URL with your published Google Sheet CSV URL
+// Example CSV publish URL format: https://docs.google.com/spreadsheets/d/<<SHEET_ID>>/pub?output=csv
+const CSV_URL = "REPLACE_WITH_YOUR_PUBLISHED_CSV_URL";
+// ============================
+
+// Simple CSV parser that handles basic quoted values
+function parseCSV(text) {
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const nxt = text[i+1];
+    if (ch === '"') {
+      if (inQuotes && nxt === '"') { cur += '"'; i++; } // escaped quote
+      else inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      row.push(cur);
+      cur = '';
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (cur !== '' || row.length > 0) {
+        row.push(cur);
+        rows.push(row);
+        row = [];
+        cur = '';
+      }
+      // skip additional newline chars
+      while (text[i+1] === '\n' || text[i+1] === '\r') i++;
+    } else {
+      cur += ch;
+    }
+  }
+  // push last
+  if (cur !== '' || row.length > 0) {
+    row.push(cur);
+    rows.push(row);
+  }
+  return rows;
+}
+
+let members = []; // array of objects
+let headers = [];
+
+async function loadCSV() {
+  if (!CSV_URL || CSV_URL.includes('REPLACE_WITH')) {
+    showMessage('ยังไม่ได้ตั้งค่า CSV_URL — โปรดแก้ไขไฟล์ index.html และวาง URL ของ Google Sheet ที่เผยแพร่เป็น CSV');
+    return;
+  }
+  try {
+    showMessage('กำลังโหลดข้อมูล...');
+    const res = await fetch(CSV_URL);
+    if (!res.ok) throw new Error('ไม่สามารถดึง CSV ได้: ' + res.status);
+    const txt = await res.text();
+    const rows = parseCSV(txt);
+    if (rows.length < 1) throw new Error('CSV ว่างหรือรูปแบบไม่ถูกต้อง');
+    headers = rows[0].map(h=>h.trim());
+    members = rows.slice(1).map(r => {
+      const obj = {};
+      for (let i = 0; i < headers.length; i++) obj[headers[i]] = (r[i] || '').trim();
+      return obj;
+    });
+    showMessage('โหลดข้อมูลเสร็จ — สมาชิกทั้งหมด: ' + members.length);
+  } catch (err) {
+    showMessage('ข้อผิดพลาด: ' + err.message);
+    console.error(err);
+  }
+}
+
+function showMessage(text) {
+  const area = document.getElementById('resultsArea');
+  area.innerHTML = `<div class="result"><div class="meta">${escapeHtml(text)}</div></div>`;
+}
+
+function escapeHtml(s){return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+function search(q) {
+  q = (q || '').trim().toLowerCase();
+  if (!q) { showMessage('กรอกเลขสมาชิกหรือเบอร์โทรเพื่อค้นหา'); return; }
+  const found = members.filter(m => {
+    for (const key of Object.keys(m)) {
+      if ((m[key] || '').toLowerCase().includes(q)) return true;
+    }
+    return false;
+  });
+  renderSearchResults(found, q);
+}
+
+function renderSearchResults(list, q) {
+  const area = document.getElementById('resultsArea');
+  if (!list || list.length === 0) {
+    area.innerHTML = `<div class="result"><div class="meta">ไม่พบสมาชิกที่ตรงกับ: "${escapeHtml(q)}"</div></div>`;
+    return;
+  }
+  let html = `<div class="result"><div class="meta">พบ ${list.length} รายการ ที่ตรงกับ: "${escapeHtml(q)}"</div>`;
+  html += '<table><thead><tr>' + headers.map(h=>`<th>${escapeHtml(h)}</th>`).join('') + '</tr></thead><tbody>';
+  for (const m of list) {
+    html += '<tr>' + headers.map(h=>`<td class="small">${escapeHtml(m[h]||'')}</td>`).join('') + '</tr>';
+  }
+  html += '</tbody></table></div>';
+  area.innerHTML = html;
+}
+
+function showAll() {
+  renderSearchResults(members, 'แสดงทั้งหมด');
+}
+
+// UI wiring
+document.getElementById('btnSearch').addEventListener('click', ()=>{
+  const q = document.getElementById('inputSearch').value; search(q);
+});
+
+document.getElementById('inputSearch').addEventListener('keyup', (e)=>{
+  if (e.key === 'Enter') search(e.target.value);
+});
+
+document.getElementById('btnRefresh').addEventListener('click', ()=>loadCSV());
+document.getElementById('btnShowAll').addEventListener('click', ()=>showAll());
+
+// initial load
+loadCSV();
+</script>
+</body>
+</html>
